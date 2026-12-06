@@ -25,6 +25,13 @@ _NO_SUCH_SMART_LIST_MESSAGE = "Invalid value for 'smartListId' parameter, no suc
 _NO_SUCH_LENDER_MESSAGE = "Invalid value for 'assignedLenderName' field, no such user."
 _CLOSED_STAGE_MESSAGE = "You cannot delete a closed stage from a pipeline"
 _ZILLOW_SYNC_STAGE_MESSAGE = "Provided stage is not a valid Zillow Sync Stage"
+_INVALID_REFRESH_TOKEN_MESSAGE = "Invalid refresh token"
+_INVALID_REFRESH_TOKEN_TEXT = (
+    "Invalid refresh token. Follow Up Boss rejected this connection's stored credential. "
+    "Reconnect the integration to repeat Follow Up Boss authorization; for a local "
+    "server, replace the configured Follow Up Boss API key or access token and restart "
+    "it. Changing this tool call's arguments will not fix it."
+)
 _FOLLOWUPBOSS_DOCS_LINK = "https://docs.followupboss.com/pagination-guide"
 _ZILLOW_SYNC_STAGE_TEXT = (
     "Provided stage is not a valid Zillow Sync Stage. Follow Up Boss accepts only a Zillow "
@@ -163,6 +170,36 @@ async def test_list_calls_deep_pagination_returns_filter_guidance(error_message:
     assert len(requests) == 1
     assert requests[0].url.path.endswith("/calls")
     assert requests[0].url.params["offset"] == "5000"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_message",
+    [
+        _INVALID_REFRESH_TOKEN_MESSAGE,
+        f"{_INVALID_REFRESH_TOKEN_MESSAGE}.",
+        f" {_INVALID_REFRESH_TOKEN_MESSAGE}. ",
+    ],
+)
+async def test_get_me_invalid_refresh_token_returns_reconnect_guidance(
+    error_message: str,
+) -> None:
+    """FUB's rejected stored credential tells callers to reconnect, not to retry."""
+    requests: list[httpx.Request] = []
+
+    with pytest.raises(ToolError) as exc_info:
+        await _call_tool(
+            "followupboss_get_me",
+            {},
+            _rejecting_upstream(requests, error_message),
+        )
+
+    assert not isinstance(exc_info.value, UnexpectedToolError)
+    assert _INVALID_REFRESH_TOKEN_TEXT in str(exc_info.value)
+    assert any(isinstance(exc, FollowUpBossValidationError) for exc in _cause_chain(exc_info.value))
+    assert len(requests) == 1
+    assert requests[0].method == "GET"
+    assert requests[0].url.path.endswith("/me")
 
 
 @pytest.mark.asyncio
@@ -365,6 +402,10 @@ async def test_search_people_deep_pagination_with_docs_link_returns_filter_guida
             "name, and closed_stage true).",
         ),
         (f"{_ZILLOW_SYNC_STAGE_MESSAGE} {_FOLLOWUPBOSS_DOCS_LINK}", _ZILLOW_SYNC_STAGE_TEXT),
+        (
+            f"{_INVALID_REFRESH_TOKEN_MESSAGE} {_FOLLOWUPBOSS_DOCS_LINK}",
+            _INVALID_REFRESH_TOKEN_TEXT,
+        ),
     ],
 )
 async def test_known_rejections_with_docs_link_keep_their_guidance(
@@ -433,6 +474,9 @@ async def test_known_message_with_other_trailing_text_stays_unexpected(error_mes
         "You cannot delete the last stage from a pipeline",
         "Provided stage is not a valid stage",
         f"{_ZILLOW_SYNC_STAGE_MESSAGE} for this person",
+        "Invalid refresh tokens",
+        f"{_INVALID_REFRESH_TOKEN_MESSAGE} for this user",
+        f"Request failed: {_INVALID_REFRESH_TOKEN_MESSAGE}",
     ],
 )
 async def test_other_validation_errors_stay_unexpected(error_message: str) -> None:
