@@ -81,6 +81,8 @@ class OfflineExpectedErrorClient:
             raise FollowUpBossValidationError(
                 "Provided stage is not a valid Zillow Sync Stage", status_code=400
             )
+        if path == "/users/1":
+            raise FollowUpBossValidationError("Invalid refresh token", status_code=400)
         raise AssertionError(f"Unexpected Follow Up Boss request: {method} {path}")
 
 
@@ -268,6 +270,12 @@ def test_sentry_error_envelope_preserves_breadcrumb_data_object(
             {"person_id": 101},
             "followupboss_update_person needs at least one field to change.",
             [],
+        ),
+        (
+            "followupboss_get_user",
+            {"user_id": 1},
+            "Reconnect the integration to repeat Follow Up Boss authorization",
+            [("GET", "/users/1")],
         ),
     ],
 )

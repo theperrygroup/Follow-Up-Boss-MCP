@@ -261,6 +261,12 @@ _KNOWN_VALIDATION_GUIDANCE: dict[str, str] = {
         "pass one of these stages, ask the user which Zillow stage they mean, or leave "
         "stage out."
     ),
+    "Invalid refresh token": (
+        "Follow Up Boss rejected this connection's stored credential. Reconnect the "
+        "integration to repeat Follow Up Boss authorization; for a local server, "
+        "replace the configured Follow Up Boss API key or access token and restart "
+        "it. Changing this tool call's arguments will not fix it."
+    ),
 }
 
 
@@ -3600,12 +3606,13 @@ def _raise_followupboss_mcp_error(exc: FollowUpBossError) -> NoReturn:
 
     FastMCP SDK v2 treats non-``ToolError`` exceptions as unexpected crashes and
     hides their messages from MCP clients. Typed not-found and forbidden responses
-    are anticipated client outcomes, so they surface as ``ToolError``. Five known
+    are anticipated client outcomes, so they surface as ``ToolError``. Six known
     caller-fixable HTTP 400 messages (deep offset paging, an unknown
     ``smartListId``, an unknown ``assignedLenderName``, deleting a closed
-    pipeline stage, and a stage that is not a Zillow sync stage for a person who
-    syncs with Zillow) also surface as ``ToolError`` with guidance, including when
-    Follow Up Boss ends the message with one link to its docs. Other failures
+    pipeline stage, a stage that is not a Zillow sync stage for a person who
+    syncs with Zillow, and a stored credential Follow Up Boss rejects as an
+    invalid refresh token) also surface as ``ToolError`` with guidance, including
+    when Follow Up Boss ends the message with one link to its docs. Other failures
     remain unexpected so authentication, validation, rate-limit, transport, and
     server errors keep their error-level observability.
 
