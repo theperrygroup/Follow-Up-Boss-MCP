@@ -15,6 +15,7 @@ from followupboss_mcp.mcp_tools import (
     AddReactionToolInput,
     CheckDuplicatePersonToolInput,
     ClaimPersonToolInput,
+    CreatePersonToolInput,
     DeactivateInboxAppToolInput,
     DeleteAppointmentOutcomeToolInput,
     DeleteAppointmentToolInput,
@@ -161,7 +162,6 @@ from followupboss_mcp.models.inbox_apps import (
 )
 from followupboss_mcp.models.notes import CreateNoteRequest
 from followupboss_mcp.models.people import (
-    CreatePersonRequest,
     PeopleProjectionFieldsInput,
     PeopleSearchRequest,
     UnclaimedPeopleListRequest,
@@ -697,7 +697,10 @@ def _register_people_tools(mcp: MCPServer, adapter: FollowUpBossToolAdapter) -> 
         ),
         description=(
             "Create a Follow Up Boss person directly. "
-            "Use followupboss_send_event for canonical lead ingestion."
+            "Use followupboss_send_event for canonical lead ingestion. "
+            "Contact/address objects must use named fields, not numeric keys. "
+            "custom_fields keys must be API names beginning with 'custom'; "
+            "use followupboss_list_custom_fields to discover names."
         ),
     )
     async def followupboss_create_person(
@@ -725,7 +728,7 @@ def _register_people_tools(mcp: MCPServer, adapter: FollowUpBossToolAdapter) -> 
         tags: list[str] | None = None,
         timeframe_id: int | None = None,
     ) -> dict[str, object]:
-        tool_input = _validated_request(CreatePersonRequest, locals())
+        tool_input = _validated_request(CreatePersonToolInput, locals())
         return await adapter.create_person(tool_input)
 
     @mcp.tool(
