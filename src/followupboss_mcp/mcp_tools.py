@@ -864,6 +864,74 @@ class GetPeopleRelationshipToolInput(RequestModel):
     people_relationship_id: int
 
 
+def _reject_numeric_contact_keys(
+    value: list[ResponseModel] | None,
+) -> list[ResponseModel] | None:
+    """Reject array-position keys in contact objects before making a write.
+
+    Args:
+        value: The contact or address objects supplied by the caller.
+
+    Returns:
+        The original value when every object uses named fields.
+
+    Raises:
+        ValueError: If any object carries a numeric extra key such as ``"0"``.
+    """
+    if value is not None:
+        for item in value:
+            if any(name.isdecimal() for name in (item.model_extra or {})):
+                raise ValueError(
+                    "Contact and address objects must use named fields, not numeric keys. "
+                    "Use value/type for emails or phones, and street/city/state/code/country "
+                    "for addresses. Pass multiple objects as a list."
+                )
+    return value
+
+
+def _validate_tool_custom_field_names(
+    value: dict[str, JsonValue] | None,
+) -> dict[str, JsonValue] | None:
+    """Return actionable input errors for labels or IDs used as custom-field keys.
+
+    Args:
+        value: The custom-field values keyed by caller-supplied names.
+
+    Returns:
+        The original value when every key is a Follow Up Boss API name.
+
+    Raises:
+        ValueError: If any key does not begin with ``custom``.
+    """
+    if value is not None and any(not name.startswith("custom") for name in value):
+        raise ValueError(
+            "Custom field keys must use Follow Up Boss API names beginning with 'custom'. "
+            "Use followupboss_list_custom_fields to discover valid names; do not use labels "
+            "or numeric IDs."
+        )
+    return value
+
+
+class CreatePersonToolInput(CreatePersonRequest):
+    """Tool input for creating a person."""
+
+    @field_validator("addresses", "emails", "phones")
+    @classmethod
+    def _reject_numeric_contact_keys(
+        cls, value: list[ResponseModel] | None
+    ) -> list[ResponseModel] | None:
+        """Reject array-position keys in contact objects before making a write."""
+        return _reject_numeric_contact_keys(value)
+
+    @field_validator("custom_fields")
+    @classmethod
+    def _validate_custom_field_names(
+        cls, value: dict[str, JsonValue] | None
+    ) -> dict[str, JsonValue] | None:
+        """Return actionable input errors for labels or IDs used as custom-field keys."""
+        return _validate_tool_custom_field_names(value)
+
+
 class UpdatePersonToolInput(UpdatePersonRequest):
     """Tool input for updating a person."""
 
@@ -875,15 +943,7 @@ class UpdatePersonToolInput(UpdatePersonRequest):
         cls, value: list[ResponseModel] | None
     ) -> list[ResponseModel] | None:
         """Reject array-position keys in contact objects before making a write."""
-        if value is not None:
-            for item in value:
-                if any(name.isdecimal() for name in (item.model_extra or {})):
-                    raise ValueError(
-                        "Contact and address objects must use named fields, not numeric keys. "
-                        "Use value/type for emails or phones, and street/city/state/code/country "
-                        "for addresses. Pass multiple objects as a list."
-                    )
-        return value
+        return _reject_numeric_contact_keys(value)
 
     @field_validator("custom_fields")
     @classmethod
@@ -891,13 +951,7 @@ class UpdatePersonToolInput(UpdatePersonRequest):
         cls, value: dict[str, JsonValue] | None
     ) -> dict[str, JsonValue] | None:
         """Return actionable input errors for labels or IDs used as custom-field keys."""
-        if value is not None and any(not name.startswith("custom") for name in value):
-            raise ValueError(
-                "Custom field keys must use Follow Up Boss API names beginning with 'custom'. "
-                "Use followupboss_list_custom_fields to discover valid names; do not use labels "
-                "or numeric IDs."
-            )
-        return value
+        return _validate_tool_custom_field_names(value)
 
 
 class GetUserToolInput(RequestModel):
