@@ -434,7 +434,7 @@ def _classify_expected_mcp_error(values: list[SentryExceptionValue]) -> tuple[bo
         return exact_smart_list_chain, "missing_smart_list"
     if "Custom field keys must use Follow Up Boss field names" in messages:
         return False, "followupboss_validation"
-    if "Deep pagination disabled" in messages:
+    if "Deep pagination disabled" in messages or "Deep pagination is disabled" in messages:
         return False, "followupboss_validation"
     if "Requested resource was not found" in messages:
         return False, "followupboss_not_found"

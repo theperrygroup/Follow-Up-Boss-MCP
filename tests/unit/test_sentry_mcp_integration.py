@@ -22,6 +22,13 @@ from mcp.client.session import ClientSession
 _REDACTED = "***redacted***"
 _DEEP_PAGINATION_MESSAGE = "Deep pagination disabled, use 'nextLink' url"
 _FOLLOWUPBOSS_DOCS_LINK = "https://docs.followupboss.com/pagination-guide"
+_DEEP_PAGINATION_OFFSET_PRODUCTION_MESSAGE = (
+    "Deep pagination is disabled: `offset` must be less than 2000. To read further, "
+    "follow `_metadata.next` with the default sort, narrow the request with "
+    "time-based filters such as `updatedAfter` or `createdAfter`, subscribe to "
+    "webhooks, or, for registered systems, use systemExport. "
+    "See https://docs.followupboss.com/reference#pagination"
+)
 
 
 class OfflineExpectedErrorClient:
@@ -80,6 +87,10 @@ class OfflineExpectedErrorClient:
         if path == "/people/77":
             raise FollowUpBossValidationError(
                 "Provided stage is not a valid Zillow Sync Stage", status_code=400
+            )
+        if path == "/emEvents":
+            raise FollowUpBossValidationError(
+                _DEEP_PAGINATION_OFFSET_PRODUCTION_MESSAGE, status_code=400
             )
         if path == "/users/1":
             raise FollowUpBossValidationError("Invalid refresh token", status_code=400)
@@ -246,6 +257,12 @@ def test_sentry_error_envelope_preserves_breadcrumb_data_object(
             {"offset": 5000},
             "Narrow the request with filters",
             [("GET", "/calls")],
+        ),
+        (
+            "followupboss_list_email_events",
+            {"type": "open", "limit": 100, "offset": 2000},
+            "Narrow the request with filters",
+            [("GET", "/emEvents")],
         ),
         (
             "followupboss_search_people",
