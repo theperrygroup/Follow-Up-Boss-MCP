@@ -49,6 +49,21 @@ _DEEP_PAGINATION_TEXT = (
     "paging this deep. Narrow the request with filters (for example a person or phone "
     "number, or a date range where the tool has one) instead of paging deeper."
 )
+_DEEP_PAGINATION_OFFSET_MESSAGE = (
+    "Deep pagination is disabled: `offset` must be less than 2000. To read further, "
+    "follow `_metadata.next` with the default sort, narrow the request with "
+    "time-based filters such as `updatedAfter` or `createdAfter`, subscribe to "
+    "webhooks, or, for registered systems, use systemExport"
+)
+_DEEP_PAGINATION_OFFSET_DOCS_LINK = "https://docs.followupboss.com/reference#pagination"
+_PRODUCTION_DEEP_PAGINATION_OFFSET_MESSAGE = (
+    f"{_DEEP_PAGINATION_OFFSET_MESSAGE}. See {_DEEP_PAGINATION_OFFSET_DOCS_LINK}"
+)
+_DEEP_PAGINATION_OFFSET_TEXT = (
+    f"{_DEEP_PAGINATION_OFFSET_MESSAGE}. Follow Up Boss does not allow offset "
+    "paging this deep. Narrow the request with filters (for example a person or phone "
+    "number, or a date range where the tool has one) instead of paging deeper."
+)
 _TASK_TOOLS = (
     "followupboss_list_tasks",
     "followupboss_list_my_overdue_tasks",
@@ -170,6 +185,74 @@ async def test_list_calls_deep_pagination_returns_filter_guidance(error_message:
     assert len(requests) == 1
     assert requests[0].url.path.endswith("/calls")
     assert requests[0].url.params["offset"] == "5000"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_message",
+    [
+        _DEEP_PAGINATION_OFFSET_MESSAGE,
+        f"{_DEEP_PAGINATION_OFFSET_MESSAGE}.",
+        f" {_DEEP_PAGINATION_OFFSET_MESSAGE}. ",
+    ],
+)
+async def test_list_email_events_offset_limit_returns_filter_guidance(
+    error_message: str,
+) -> None:
+    """FUB's offset-limit rejection names the fix instead of an opaque crash."""
+    requests: list[httpx.Request] = []
+
+    with pytest.raises(ToolError) as exc_info:
+        await _call_tool(
+            "followupboss_list_email_events",
+            {"type": "open", "limit": 100, "offset": 2000},
+            _rejecting_upstream(requests, error_message),
+        )
+
+    assert not isinstance(exc_info.value, UnexpectedToolError)
+    message = str(exc_info.value)
+    assert _DEEP_PAGINATION_OFFSET_TEXT in message
+    assert _DEEP_PAGINATION_OFFSET_DOCS_LINK not in message
+    assert any(isinstance(exc, FollowUpBossValidationError) for exc in _cause_chain(exc_info.value))
+    assert len(requests) == 1
+    assert requests[0].url.path.endswith("/emEvents")
+    assert requests[0].url.params["limit"] == "100"
+    assert requests[0].url.params["offset"] == "2000"
+    assert requests[0].url.params["type"] == "open"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_message",
+    [
+        _PRODUCTION_DEEP_PAGINATION_OFFSET_MESSAGE,
+        f"{_DEEP_PAGINATION_OFFSET_MESSAGE} {_DEEP_PAGINATION_OFFSET_DOCS_LINK}",
+        f"{_DEEP_PAGINATION_OFFSET_MESSAGE}. See {_DEEP_PAGINATION_OFFSET_DOCS_LINK}.",
+    ],
+)
+async def test_list_email_events_offset_limit_with_docs_link_returns_filter_guidance(
+    error_message: str,
+) -> None:
+    """FUB's offset-limit rejection keeps its guidance, and the docs link comes last."""
+    requests: list[httpx.Request] = []
+
+    with pytest.raises(ToolError) as exc_info:
+        await _call_tool(
+            "followupboss_list_email_events",
+            {"type": "open", "limit": 100, "offset": 2000},
+            _rejecting_upstream(requests, error_message),
+        )
+
+    assert not isinstance(exc_info.value, UnexpectedToolError)
+    message = str(exc_info.value)
+    assert message.endswith(
+        f"{_DEEP_PAGINATION_OFFSET_TEXT} Follow Up Boss docs: {_DEEP_PAGINATION_OFFSET_DOCS_LINK}"
+    )
+    assert message.count(_DEEP_PAGINATION_OFFSET_DOCS_LINK) == 1
+    assert any(isinstance(exc, FollowUpBossValidationError) for exc in _cause_chain(exc_info.value))
+    assert len(requests) == 1
+    assert requests[0].url.path.endswith("/emEvents")
+    assert requests[0].url.params["offset"] == "2000"
 
 
 @pytest.mark.asyncio
@@ -469,6 +552,9 @@ async def test_known_message_with_other_trailing_text_stays_unexpected(error_mes
         "Invalid value for 'phone' parameter",
         f"Request failed: {_DEEP_PAGINATION_MESSAGE}",
         "Deep pagination disabled for this account, contact support",
+        "Deep pagination is disabled: `offset` must be less than 2000",
+        _DEEP_PAGINATION_OFFSET_MESSAGE.replace("less than 2000", "less than 5000"),
+        f"{_PRODUCTION_DEEP_PAGINATION_OFFSET_MESSAGE} for more detail",
         f"{_NO_SUCH_SMART_LIST_MESSAGE} Also bad sort",
         "Invalid value for 'assignedTo' field, no such user.",
         "You cannot delete the last stage from a pipeline",

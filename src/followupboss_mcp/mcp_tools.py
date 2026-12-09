@@ -227,17 +227,25 @@ _UNCOMMUNICATED_LEAD_MAX_SCAN_PAGES = 10
 _UNCOMMUNICATED_LEAD_TOKEN_PREFIX = "scan:"
 # Exact Follow Up Boss HTTP 400 messages that callers can fix, compared without
 # surrounding whitespace or a trailing period, mapped to tool-agnostic guidance.
-# Follow Up Boss can end such a message with one link to its docs. A last
-# whitespace-separated token that starts with _FOLLOWUPBOSS_DOCS_LINK_PREFIX is
-# set aside before the exact comparison and shown after the guidance; any other
-# extra text, including any other link, leaves the message unknown.
+# Follow Up Boss can end such a message with one link to its docs, optionally
+# introduced by "See". A last whitespace-separated token that starts with
+# _FOLLOWUPBOSS_DOCS_LINK_PREFIX, with any "See" lead-in, is set aside before
+# the exact comparison and shown after the guidance; any other extra text,
+# including any other link, leaves the message unknown.
 _FOLLOWUPBOSS_DOCS_LINK_PREFIX = "https://docs.followupboss.com/"
+_DEEP_PAGINATION_GUIDANCE = (
+    "Follow Up Boss does not allow offset paging this deep. Narrow the request "
+    "with filters (for example a person or phone number, or a date range where "
+    "the tool has one) instead of paging deeper."
+)
 _KNOWN_VALIDATION_GUIDANCE: dict[str, str] = {
-    "Deep pagination disabled, use 'nextLink' url": (
-        "Follow Up Boss does not allow offset paging this deep. Narrow the request "
-        "with filters (for example a person or phone number, or a date range where "
-        "the tool has one) instead of paging deeper."
-    ),
+    "Deep pagination disabled, use 'nextLink' url": _DEEP_PAGINATION_GUIDANCE,
+    (
+        "Deep pagination is disabled: `offset` must be less than 2000. To read further, "
+        "follow `_metadata.next` with the default sort, narrow the request with "
+        "time-based filters such as `updatedAfter` or `createdAfter`, subscribe to "
+        "webhooks, or, for registered systems, use systemExport"
+    ): _DEEP_PAGINATION_GUIDANCE,
     "Invalid value for 'smartListId' parameter, no such list": (
         "Call followupboss_list_smart_lists to get a current smart list id."
     ),
@@ -3623,13 +3631,17 @@ def _split_followupboss_docs_link(message: str) -> tuple[str, str | None]:
         A ``(text, docs_link)`` pair, after surrounding whitespace and a trailing
         period are dropped. When the last whitespace-separated token starts with
         ``_FOLLOWUPBOSS_DOCS_LINK_PREFIX``, ``text`` is everything before that
-        token, without a trailing period, and ``docs_link`` is the token.
-        Otherwise ``text`` is the whole message and ``docs_link`` is ``None``.
+        token, without a trailing period or a trailing ``"See"`` lead-in, and
+        ``docs_link`` is the token. Otherwise ``text`` is the whole message and
+        ``docs_link`` is ``None``.
     """
     normalized = message.strip().rstrip(".")
     parts = normalized.rsplit(maxsplit=1)
     if len(parts) == 2 and parts[1].startswith(_FOLLOWUPBOSS_DOCS_LINK_PREFIX):
-        return parts[0].rstrip("."), parts[1]
+        text = parts[0].rstrip(".")
+        if text.endswith(" See"):
+            text = text[: -len(" See")].rstrip(".")
+        return text, parts[1]
     return normalized, None
 
 
@@ -3642,9 +3654,9 @@ def _known_validation_guidance(exc: FollowUpBossValidationError) -> str | None:
     Returns:
         The provider message followed by its guidance when the message exactly
         matches a known caller mistake, ignoring surrounding whitespace, a
-        trailing period, and one trailing Follow Up Boss docs link, otherwise
-        `None`. A docs link is moved after the guidance, so no sentence period
-        touches it.
+        trailing period, and one trailing Follow Up Boss docs link (optionally
+        introduced by ``"See"``), otherwise `None`. A docs link is moved after
+        the guidance, so no sentence period touches it.
     """
     provider_message, docs_link = _split_followupboss_docs_link(_mcp_safe_error(exc))
     guidance = _KNOWN_VALIDATION_GUIDANCE.get(provider_message)
@@ -3660,11 +3672,11 @@ def _raise_followupboss_mcp_error(exc: FollowUpBossError) -> NoReturn:
 
     FastMCP SDK v2 treats non-``ToolError`` exceptions as unexpected crashes and
     hides their messages from MCP clients. Typed not-found and forbidden responses
-    are anticipated client outcomes, so they surface as ``ToolError``. Six known
-    caller-fixable HTTP 400 messages (deep offset paging, an unknown
-    ``smartListId``, an unknown ``assignedLenderName``, deleting a closed
-    pipeline stage, a stage that is not a Zillow sync stage for a person who
-    syncs with Zillow, and a stored credential Follow Up Boss rejects as an
+    are anticipated client outcomes, so they surface as ``ToolError``. Seven known
+    caller-fixable HTTP 400 messages (deep offset paging, two wordings; an unknown
+    ``smartListId``; an unknown ``assignedLenderName``; deleting a closed
+    pipeline stage; a stage that is not a Zillow sync stage for a person who
+    syncs with Zillow; and a stored credential Follow Up Boss rejects as an
     invalid refresh token) also surface as ``ToolError`` with guidance, including
     when Follow Up Boss ends the message with one link to its docs. Other failures
     remain unexpected so authentication, validation, rate-limit, transport, and

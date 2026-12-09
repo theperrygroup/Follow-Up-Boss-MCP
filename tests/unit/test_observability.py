@@ -803,6 +803,14 @@ def test_before_send_keeps_mixed_typed_client_error_chain() -> None:
         ),
         ("Deep pagination disabled, use 'nextLink' url.", "followupboss_validation"),
         (
+            "Deep pagination is disabled: `offset` must be less than 2000. To read "
+            "further, follow `_metadata.next` with the default sort, narrow the "
+            "request with time-based filters such as `updatedAfter` or "
+            "`createdAfter`, subscribe to webhooks, or, for registered systems, use "
+            "systemExport. See https://docs.followupboss.com/reference#pagination",
+            "followupboss_validation",
+        ),
+        (
             "Deep pagination disabled, use 'nextLink' url "
             "https://docs.followupboss.com/pagination-guide",
             "followupboss_validation",
