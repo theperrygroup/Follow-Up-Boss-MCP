@@ -11,7 +11,11 @@ from dataclasses import dataclass
 from typing import cast
 
 import pytest
-from botocore.exceptions import ClientError, EndpointConnectionError  # type: ignore[import-untyped]
+from botocore.exceptions import (  # type: ignore[import-untyped]
+    ClientError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+)
 from pydantic import SecretStr, ValidationError
 
 import followupboss_mcp
@@ -759,7 +763,11 @@ OTHER_READ_ERRORS = [
     pytest.param(
         lambda: EndpointConnectionError(endpoint_url="https://ssm.example.invalid"), id="network"
     ),
-    pytest.param(lambda: TimeoutError("timed out"), id="timeout"),
+    # botocore's own timeout error: on Python 3.12 asyncio re-creates a builtin TimeoutError that
+    # crosses a worker thread, so only a distinct class keeps the identity checked below.
+    pytest.param(
+        lambda: ReadTimeoutError(endpoint_url="https://ssm.example.invalid"), id="timeout"
+    ),
     pytest.param(lambda: RuntimeError("unexpected"), id="unexpected"),
     pytest.param(lambda: ShapedError({"Error": {"Code": "ThrottlingException"}}), id="shaped"),
     pytest.param(lambda: ShapedError({"Error": {"Message": "no code"}}), id="no-code"),
