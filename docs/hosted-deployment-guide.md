@@ -11,7 +11,8 @@ The repository now also ships a reference hosted wrapper in
 
 - `PostgresHostedTokenVerifier`
 - `PostgresAwsTenantStore`
-- `AwsSecretsManagerTenantSecretStore`
+- `AwsSecretsManagerTenantSecretStore`, or `AwsParameterStoreTenantSecretStore` with
+  `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`
 - `RedisHostedRateLimitBackend`
 
 For the tenant-creation and credential-intake workflow, see
@@ -26,7 +27,7 @@ handling, see [security.md](security.md) and
 | Transport | `streamable-http` only | Matches the hosted boundary already implemented in the repository. |
 | Hosted auth verifier backend | Opaque bearer tokens hashed in PostgreSQL and resolved by a concrete `HostedIdentityVerifier` | Immediate revocation, straightforward operator rotation, and no separate JWT signing or JWKS infrastructure required for the first hosted release. |
 | Tenant metadata store | PostgreSQL `tenants` and `tenant_credentials` tables | Strong consistency, auditable row updates, and simple operator tooling. |
-| Tenant secret store | AWS Secrets Manager referenced by `secret_ref` or ARN from the credential row | Keeps raw Follow Up Boss secrets out of the database while still allowing request-time resolution into `TenantCredentialRecord`. |
+| Tenant secret store | AWS Secrets Manager referenced by `secret_ref` or ARN from the credential row; with `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`, AWS Systems Manager Parameter Store SecureString parameters named from the same reference | Keeps raw Follow Up Boss secrets out of the database while still allowing request-time resolution into `TenantCredentialRecord`. |
 | Hosted endpoint rate-limit backend | Redis shared by every app instance | Prevents per-process budget drift and replaces the development-only in-memory limiter. |
 | MCP client login | Hosted OAuth authorization server delegating user consent to Follow Up Boss OAuth | Lets Cursor discover OAuth metadata, complete browser consent, and receive MCP-scoped bearer tokens without treating raw Follow Up Boss tokens as MCP credentials. |
 | TLS termination | Trusted reverse proxy or load balancer | The app can stay on private HTTP behind the proxy, but the client-facing contract is always HTTPS. |
@@ -54,7 +55,7 @@ flowchart LR
     B --> C["Shared MCPServer app"]
     C --> D["Opaque token verifier\nPostgreSQL token table"]
     C --> E["Tenant store\nPostgreSQL metadata"]
-    E --> F["AWS Secrets Manager"]
+    E --> F["AWS Secrets Manager\nor Parameter Store"]
     C --> G["Redis rate-limit backend"]
     C --> H["Request-scoped Follow Up Boss client"]
     H --> I["Follow Up Boss API"]
@@ -64,7 +65,8 @@ The shared deployment wrapper should construct:
 
 - `HostedAuthSettings`
 - a PostgreSQL-backed `HostedIdentityVerifier`
-- a PostgreSQL plus AWS Secrets Manager-backed `TenantStore`
+- a PostgreSQL plus AWS Secrets Manager-backed `TenantStore`, or PostgreSQL plus Parameter Store
+  with the old Secrets Manager secrets as fallback
 - `HostedEndpointRateLimiter` configured with a Redis-backed `HostedRateLimitBackend`
 
 The repository reference wrapper constructs those abstractions with:
@@ -72,7 +74,8 @@ The repository reference wrapper constructs those abstractions with:
 - `FollowUpBossHostedDeploymentSettings`
 - `PostgresHostedTokenVerifier`
 - `PostgresAwsTenantStore`
-- `AwsSecretsManagerTenantSecretStore`
+- `AwsSecretsManagerTenantSecretStore`, or with `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`
+  `AwsParameterStoreTenantSecretStore` with that store as its fallback
 - `RedisHostedRateLimitBackend`
 
 ## Required Infrastructure
@@ -83,7 +86,8 @@ The reference shared deployment needs:
 - a trusted HTTPS proxy or load balancer in front of the app instances
 - PostgreSQL for tenant metadata and hosted bearer-token metadata
 - AWS Secrets Manager for raw Follow Up Boss API keys, OAuth access tokens, and optional
-  `system_key` values
+  `system_key` values, or AWS Systems Manager Parameter Store SecureString parameters with
+  `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`
 - Redis for multi-instance hosted endpoint rate limiting
 - centralized log aggregation capable of filtering on audit events such as
   `hosted_auth_failed` and `tenant_resolution_failed`
@@ -94,7 +98,7 @@ The reference AWS-flavored deployment maps naturally to:
 
 - ECS, EKS, or another container scheduler for the app
 - RDS PostgreSQL for metadata
-- AWS Secrets Manager for tenant secret payloads
+- AWS Secrets Manager, or Parameter Store SecureString parameters, for tenant secret payloads
 - ElastiCache Redis or another managed Redis service for rate limiting
 
 Equivalent managed services on other platforms are acceptable as long as they preserve the same
@@ -114,7 +118,9 @@ The production wrapper should project these backing records into the repository 
 | `tenant_credentials` table | `credential_id`, `tenant_id`, `auth_mode`, `system_name`, `secret_ref`, `status` | `TenantCredentialRecord` after secret resolution |
 | `hosted_access_tokens` table | `token_id`, `token_hash`, `tenant_id`, `subject`, `client_id`, `scopes`, `resource`, `credential_id`, `expires_at`, `revoked_at` | `HostedVerifiedIdentity` |
 
-The raw Follow Up Boss secret payload should live only in AWS Secrets Manager. The PostgreSQL
+The raw Follow Up Boss secret payload should live only in the tenant secret store: AWS Secrets
+Manager, or Parameter Store SecureString parameters with
+`FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`. The PostgreSQL
 credential row should contain non-secret metadata plus the secret reference needed to fetch the
 payload at request time.
 
@@ -355,8 +361,9 @@ reference contract for that hosted wrapper:
 | `FOLLOWUPBOSS_DEPLOYMENT_ENVIRONMENT` | Hosted deployment label. The shared hosted wrapper accepts only `production`; omit the variable to use the production default. |
 | `FOLLOWUPBOSS_HOSTED_REQUIRED_SCOPES` | Comma-separated scope list. The reference value is `followupboss:mcp`. |
 | `FOLLOWUPBOSS_TENANT_DATABASE_URL` | PostgreSQL connection string for tenant and hosted-token metadata. |
-| `FOLLOWUPBOSS_TENANT_SECRET_PREFIX` | AWS Secrets Manager path prefix, such as `followupboss/prod/tenants/`. |
+| `FOLLOWUPBOSS_TENANT_SECRET_PREFIX` | AWS Secrets Manager path prefix, such as `followupboss/prod/tenants/`. With `parameter-store`, each parameter is named `/` plus the secret name below this prefix. |
 | `FOLLOWUPBOSS_TENANT_SECRET_REGION` | AWS region used for the tenant secret store. |
+| `FOLLOWUPBOSS_TENANT_SECRET_BACKEND` | Where tenant Follow Up Boss tokens are kept: `secrets-manager` (the default; omit the variable for it) or `parameter-store`. Any other text, an empty one too, stops startup. See [Moving Tenant Credentials To Parameter Store](#moving-tenant-credentials-to-parameter-store). |
 | `FOLLOWUPBOSS_REDIS_URL` | Redis connection string for hosted rate limiting. |
 | `FOLLOWUPBOSS_RATE_LIMIT_REQUESTS_PER_WINDOW` | Hosted request budget per window. Start at `300`. |
 | `FOLLOWUPBOSS_RATE_LIMIT_WINDOW_SECONDS` | Hosted rate-limit window length. Start at `60`. |
@@ -396,6 +403,7 @@ FOLLOWUPBOSS_HOSTED_REQUIRED_SCOPES=followupboss:mcp
 FOLLOWUPBOSS_TENANT_DATABASE_URL=postgresql://app:***@db.example.com:5432/followupboss_mcp
 FOLLOWUPBOSS_TENANT_SECRET_PREFIX=followupboss/prod/tenants/
 FOLLOWUPBOSS_TENANT_SECRET_REGION=us-east-1
+FOLLOWUPBOSS_TENANT_SECRET_BACKEND=secrets-manager
 FOLLOWUPBOSS_REDIS_URL=redis://cache.example.com:6379/0
 FOLLOWUPBOSS_RATE_LIMIT_REQUESTS_PER_WINDOW=300
 FOLLOWUPBOSS_RATE_LIMIT_WINDOW_SECONDS=60
@@ -444,7 +452,9 @@ implementation now does that through `FollowUpBossHostedDeploymentSettings` plus
 
 1. builds `HostedAuthSettings` from the hosted issuer, resource-server URL, and required scopes
 2. resolves opaque bearer tokens with `PostgresHostedTokenVerifier`
-3. resolves tenant metadata and Follow Up Boss secrets with `PostgresAwsTenantStore`
+3. resolves tenant metadata and Follow Up Boss secrets with `PostgresAwsTenantStore`, through
+   `AwsSecretsManagerTenantSecretStore` or, with `parameter-store`, through
+   `AwsParameterStoreTenantSecretStore`
 4. applies shared Redis-backed rate limiting through `RedisHostedRateLimitBackend`
 
 The hosted `create_server()` path can now accept a dedicated
@@ -578,8 +588,9 @@ screen.
 The reference `TenantStore` should resolve tenants in two steps:
 
 1. read non-secret tenant and credential metadata from PostgreSQL
-2. fetch the raw Follow Up Boss secret payload from AWS Secrets Manager using the credential row's
-   secret reference
+2. fetch the raw Follow Up Boss secret payload from the tenant secret store using the credential
+   row's secret reference: AWS Secrets Manager by default, or the Parameter Store parameter named
+   from that reference with `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`
 
 The assembled runtime must then produce a `TenantCredentialRecord` containing:
 
@@ -600,6 +611,114 @@ Reference storage rules:
 - raw API keys, access tokens, and `system_key` values never live in PostgreSQL plaintext columns
 - IAM access to the secret store is scoped only to the app role and operator workflows that manage
   tenant onboarding or rotation
+
+## Moving Tenant Credentials To Parameter Store
+
+By default the hosted server keeps each connected user's Follow Up Boss tokens in one Secrets
+Manager secret per credential. `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`, which the
+production workflow sets from its `TENANT_SECRET_BACKEND` variable, keeps them in Parameter Store
+SecureString parameters instead, encrypted with the AWS managed `aws/ssm` key, so the role policy
+needs no KMS statement. Credential rows keep their `secret_ref`. A parameter is named `/` plus the
+secret name: the secret `followupboss/prod/tenants/<credential_id>`, or its full ARN, becomes the
+parameter `/followupboss/prod/tenants/<credential_id>`.
+
+With `parameter-store` the server reads the parameter, and reads the old secret only when Parameter
+Store answers that the parameter does not exist. Every other Parameter Store error fails closed.
+Each token write goes to the parameter first and then also to the old secret when one exists, so the
+old secrets stay current. In this mode the server never creates a secret.
+
+The ECS task role needs one more statement for this, `ssm:GetParameter` and `ssm:PutParameter` on
+the tenant parameters. It is in
+[`deploy/ecs/task-role-policy.template.json`](../deploy/ecs/task-role-policy.template.json), with the
+placeholder `__TENANT_PARAMETER_PREFIX_ARN__`: `arn:aws:ssm:REGION:ACCOUNT:parameter/` followed by
+the tenant secret prefix without a leading `/`, such as
+`arn:aws:ssm:us-east-1:123456789012:parameter/followupboss/prod/tenants/`. REGION is the tenant
+secret region, `FOLLOWUPBOSS_TENANT_SECRET_REGION`, and ACCOUNT is the AWS account that runs the ECS
+service. The task definition's `__TENANT_SECRET_BACKEND__` placeholder carries the setting; see
+[`deploy/ecs/README.md`](../deploy/ecs/README.md).
+
+The server reads a parameter as often as it reads a secret today, and a throttled Parameter Store
+read fails closed. Parameter Store's default read throughput is far lower than that of Secrets
+Manager, so before step 3 compare the server's present rate of `GetSecretValue` calls with the
+Parameter Store throughput quota of the account and region, and turn on Parameter Store's higher
+throughput setting when the rate comes near that quota.
+
+Check the secret names before step 3. The server turns each credential's secret reference into a
+parameter name: a plain name `P` becomes `/P`, and an ARN becomes `/` plus the secret name in it,
+without the hyphen and six letters or digits that AWS adds to the end of every full ARN. Two kinds
+of names do not survive this:
+
+- A name that holds `+`, `=`, or `@`. Secrets Manager allows these characters, Parameter Store does
+  not. The server cannot read such a parameter, and from the switch on it does not fall back to the
+  old secret for it, so that credential stops working.
+- A name that ends in a hyphen and six letters or digits, when the credential refers to it by a
+  partial ARN (an ARN without the six characters that AWS adds). The server then cuts the end of the
+  name and reads another parameter, which can belong to another credential. AWS advises against
+  such names for the same reason.
+
+Before step 3, give each credential with such a name a new secret whose name is safe, or let it
+refer to its secret by the plain name or the complete ARN. The names that the server makes itself
+for connected users are always safe, as long as the prefix itself holds only letters, digits, `_`,
+`.`, `-`, and `/`.
+
+Move in this order:
+
+1. Role policy: render `task-role-policy.template.json`, `__TENANT_PARAMETER_PREFIX_ARN__` included,
+   and put it on the task role with `aws iam put-role-policy`, as `deploy/ecs/README.md` shows.
+2. Release: deploy this release with `TENANT_SECRET_BACKEND` still unset (or `secrets-manager`). A
+   push to `main` does that. The server behaves exactly as before; its task definition only gains
+   `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=secrets-manager`.
+3. Setting: set `TENANT_SECRET_BACKEND` to `parameter-store` in the `production` environment and
+   run the workflow's `deploy` operation. The switch has happened only when that run has finished
+   successfully: its `Verify the deployed ECS release` step found the service stable on the new
+   task definition alone. Until then, tasks of the old task definition still serve users and write
+   refreshed tokens to the old secret alone. After the switch every token write goes to the
+   parameter, and also to the user's old secret when there is one.
+4. Copy script: from a checkout of `main`, with operator credentials that allow
+   `secretsmanager:ListSecrets`, `secretsmanager:GetSecretValue`, `ssm:GetParameter`, and
+   `ssm:PutParameter`, run the copy script once without `--apply`, which changes nothing and prints
+   the counts, then with `--apply`. Use the deployment's `TENANT_SECRET_REGION` and
+   `TENANT_SECRET_PREFIX` values:
+
+   ```bash
+   uv run python scripts/copy_tenant_secrets_to_parameter_store.py --region us-east-1 --prefix followupboss/prod/tenants/
+   uv run python scripts/copy_tenant_secrets_to_parameter_store.py --region us-east-1 --prefix followupboss/prod/tenants/ --apply
+   ```
+
+   The script copies only the secrets that have no parameter yet and never overwrites a parameter:
+   one that is already there was written by the server and is newer. `--limit N` caps the writes of
+   one run. It prints counts only, never a name or a token, and its last line is `RESULT: OK`
+   (exit code 0) once every secret has a parameter, or `RESULT: NOT DONE (<n> without a parameter)`
+   (exit code 1): then run it again. A `different` count is normal after a token refresh while the
+   server runs on `parameter-store`. The script is not a repair tool and never overwrites.
+
+   Start it only after the switch, once the run of step 3 has finished successfully: never while
+   that run is still going, and never after a failed or rolled-back run. No tenant parameter may
+   exist before the switch: the server reads a parameter that exists as it is and never falls back
+   to the secret for it, while tasks of the old task definition, which serve users until the
+   switch, write refreshed tokens to the old secret alone. The only exceptions are the parameters
+   that tasks of the new task definition write themselves during the run of step 3. When the run
+   of step 3 fails, the switch has not happened, but the failed run may already have put tasks of
+   the new task definition into service, and they write parameters: fix the cause and run step 3
+   again. If the service rolled back to the old task definition, tasks of the new one may already
+   have written parameters that now fall behind, so before you run step 3 again, delete every
+   tenant parameter under the prefix, as for a second switch below. If you go back after a failed
+   run instead of running step 3 again, treat the next move as a second switch as well: delete
+   every tenant parameter first.
+5. Old secrets: after two weeks without a problem, delete the old tenant secrets. Delete them only
+   when a new run of the copy script without `--apply` ends with `RESULT: OK`, which shows that
+   every secret has its parameter.
+
+Going back is the setting alone: set `TENANT_SECRET_BACKEND` to `secrets-manager`, or delete the
+variable, and run the `deploy` operation. As with step 3, the server has gone back only when that
+run has finished successfully. Users who connected before step 3 keep their login both ways,
+because the server kept their old secret current. Users who first connected after step 3 have no
+Secrets Manager secret, so after going back they must connect again. After step 5 the old secrets
+are gone, and the setting alone no longer goes back.
+
+After going back the server writes only the old secrets, so the parameters fall behind. To switch to
+`parameter-store` a second time, once the server has gone back, first delete every tenant parameter
+under the prefix, then take step 3 again, then run the copy script again as in step 4.
 
 ## Hosted Rate-Limit Backend Expectations
 

@@ -47,6 +47,7 @@ from followupboss_mcp.tenant_store import (
 )
 
 _HOSTED_REFERENCE_EXPORTS = {
+    "AwsParameterStoreTenantSecretStore",
     "AwsSecretsManagerTenantSecretStore",
     "FollowUpBossHostedDeploymentSettings",
     "PostgresAwsTenantStore",
@@ -55,6 +56,7 @@ _HOSTED_REFERENCE_EXPORTS = {
     "ReferenceHostedSecretPayload",
     "create_reference_hosted_server",
     "hash_hosted_bearer_token",
+    "parameter_name_for_secret_ref",
 }
 
 __all__ = [
@@ -68,6 +70,7 @@ __all__ = [
     "FollowUpBossSettings",
     "FollowUpBossTenantRuntimeDefaults",
     "FollowUpBossTenantSettings",
+    "AwsParameterStoreTenantSecretStore",
     "AwsSecretsManagerTenantSecretStore",
     "HostedAccessToken",
     "HostedAuthenticatedTenant",
@@ -98,6 +101,7 @@ __all__ = [
     "get_hosted_authenticated_tenant",
     "get_hosted_verified_identity",
     "hash_hosted_bearer_token",
+    "parameter_name_for_secret_ref",
 ]
 
 __version__ = "0.1.0"

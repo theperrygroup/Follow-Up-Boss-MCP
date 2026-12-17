@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -95,6 +96,15 @@ _OAUTH_TOKEN_ERROR_CODES = frozenset(
         "invalid_scope",
     }
 )
+# Parameter Store error code for a parameter that does not exist.
+_PARAMETER_NOT_FOUND_ERROR_CODE = "ParameterNotFound"
+# Secrets Manager error codes for a secret that is gone or marked for deletion.
+_ABSENT_SECRET_ERROR_CODES = frozenset({"ResourceNotFoundException", "InvalidRequestException"})
+_SECRETS_MANAGER_ARN_PATTERN = re.compile(
+    r"arn:[^:]+:secretsmanager:[^:]+:[^:]+:secret:(?P<secret_name>[^:]+)"
+)
+# AWS ends the name in a full secret ARN with "-" and six random letters or digits.
+_SECRETS_MANAGER_ARN_RANDOM_SUFFIX_PATTERN = re.compile(r"-[A-Za-z0-9]{6}\Z")
 
 _HOSTED_ACCESS_TOKEN_QUERY = """
 SELECT tenant_id, subject, client_id, scopes, expires_at, token_id, credential_id, resource
@@ -407,6 +417,50 @@ def _secret_ref_matches_prefix(secret_ref: str, secret_prefix: str) -> bool:
     return f":secret:{secret_prefix}" in normalized_secret_ref
 
 
+def parameter_name_for_secret_ref(secret_ref: str) -> str:
+    """Return the Parameter Store name that holds one tenant secret.
+
+    A plain Secrets Manager name `P` maps to `/P`. A Secrets Manager ARN maps
+    to `/P` for the secret name `P` inside it, after the `-` and six random
+    letters or digits that AWS adds to the end of a full ARN are cut off. A
+    plain name is never cut, and a name that already starts with `/` keeps a
+    single leading slash.
+
+    Args:
+        secret_ref: The secret reference from the credential row.
+
+    Returns:
+        The fully qualified Parameter Store name.
+    """
+    secret_name = _normalize_required_string(secret_ref, field_name="secret_ref")
+    arn_match = _SECRETS_MANAGER_ARN_PATTERN.fullmatch(secret_name)
+    if arn_match is not None:
+        secret_name = _SECRETS_MANAGER_ARN_RANDOM_SUFFIX_PATTERN.sub("", arn_match["secret_name"])
+    return "/" + secret_name.lstrip("/")
+
+
+def aws_error_code(exc: BaseException) -> str | None:
+    """Return the AWS error code that one failed AWS client call carries.
+
+    Args:
+        exc: The exception raised by a boto3 client call, normally botocore's
+            `ClientError`.
+
+    Returns:
+        The text at `exc.response["Error"]["Code"]` as a plain `str`, or `None`
+        when the exception carries no text error code in that shape. Reading
+        the code never raises, even when the exception's `response` attribute
+        does.
+    """
+    try:
+        response: object = getattr(exc, "response", None)
+        error_code = cast(Mapping[str, Mapping[str, object]], response)["Error"]["Code"]
+        # A plain copy, so that comparing the code never runs a subclass method.
+        return str.__str__(error_code) if isinstance(error_code, str) else None
+    except Exception:
+        return None
+
+
 def hash_hosted_bearer_token(token: str) -> str:
     """Hash one raw hosted bearer token for storage and lookup.
 
@@ -452,6 +506,10 @@ class FollowUpBossHostedDeploymentSettings(BaseSettings):
     )
     tenant_secret_region: str = Field(
         validation_alias=_settings_env_aliases("FOLLOWUPBOSS_TENANT_SECRET_REGION")
+    )
+    tenant_secret_backend: Literal["secrets-manager", "parameter-store"] = Field(
+        default="secrets-manager",
+        validation_alias=_settings_env_aliases("FOLLOWUPBOSS_TENANT_SECRET_BACKEND"),
     )
     redis_url: SecretStr = Field(validation_alias=_settings_env_aliases("FOLLOWUPBOSS_REDIS_URL"))
     rate_limit_requests_per_window: int = Field(
@@ -772,6 +830,57 @@ class SecretsManagerWriterClientProtocol(SecretsManagerClientProtocol, Protocol)
         """
 
 
+class ParameterStoreClientProtocol(Protocol):
+    """Protocol for the subset of AWS Systems Manager Parameter Store used here."""
+
+    def get_parameter(self, **kwargs: object) -> object:
+        """Return one parameter by name.
+
+        Args:
+            **kwargs: Keyword arguments forwarded to the Systems Manager client.
+
+        Returns:
+            The raw Systems Manager response payload.
+        """
+
+    def put_parameter(self, **kwargs: object) -> object:
+        """Create or overwrite one parameter.
+
+        Args:
+            **kwargs: Keyword arguments forwarded to the Systems Manager client.
+
+        Returns:
+            The raw Systems Manager response payload.
+        """
+
+
+class HostedOAuthSecretWriter(Protocol):
+    """Protocol for persisting OAuth-backed tenant secret payloads."""
+
+    def secret_ref_for_credential(self, credential_id: str) -> str:
+        """Return the secret reference that one credential row keeps.
+
+        Args:
+            credential_id: Stable tenant credential id.
+
+        Returns:
+            The secret reference for the credential.
+        """
+
+    async def put_oauth_secret(
+        self,
+        *,
+        secret_ref: str,
+        payload: ReferenceHostedSecretPayload,
+    ) -> None:
+        """Persist one OAuth tenant secret payload.
+
+        Args:
+            secret_ref: The secret reference from the credential row.
+            payload: Validated secret payload.
+        """
+
+
 class RedisClientProtocol(Protocol):
     """Protocol for the subset of Redis used by this module."""
 
@@ -895,6 +1004,130 @@ class AwsSecretsManagerTenantSecretStore:
             raise TenantSecretStoreUnavailableError("Tenant secret store is unavailable.") from exc
 
 
+def _secret_payload_from_parameter(raw_response: object) -> ReferenceHostedSecretPayload:
+    """Validate the tenant secret payload in one `get_parameter` response.
+
+    Args:
+        raw_response: The raw Systems Manager `get_parameter` response.
+
+    Returns:
+        The validated secret payload.
+
+    Raises:
+        TenantSecretStoreUnavailableError: If the response has no parameter
+            value, the value is not text, or the value is not a valid secret
+            payload.
+    """
+    try:
+        response = cast(Mapping[str, Mapping[str, object]], raw_response)
+        parameter_value = response["Parameter"]["Value"]
+        if not isinstance(parameter_value, str):
+            raise TypeError("The parameter value is not text.")
+        return ReferenceHostedSecretPayload.model_validate_json(parameter_value)
+    except Exception as exc:
+        raise TenantSecretStoreUnavailableError("Tenant secret store is unavailable.") from exc
+
+
+class AwsParameterStoreTenantSecretStore:
+    """AWS Systems Manager Parameter Store-backed tenant secret resolver.
+
+    A tenant whose parameter does not exist yet is read from the fallback
+    store, which still holds the credentials stored before the switch.
+    """
+
+    def __init__(
+        self,
+        *,
+        region_name: str,
+        secret_prefix: str,
+        fallback: HostedTenantSecretStore,
+        ssm_client: ParameterStoreClientProtocol | None = None,
+    ) -> None:
+        """Initialize the Parameter Store-backed secret store.
+
+        Args:
+            region_name: AWS region used for tenant parameters.
+            secret_prefix: Logical namespace that every tenant secret reference
+                must match.
+            fallback: Store that is read only when the tenant's parameter does
+                not exist, normally the Secrets Manager store.
+            ssm_client: Optional prebuilt Systems Manager client used mainly by
+                focused tests.
+        """
+        self._region_name = _normalize_required_string(region_name, field_name="region_name")
+        self._secret_prefix = _normalize_secret_prefix(secret_prefix)
+        self._fallback = fallback
+        self._ssm_client = ssm_client or cast(
+            ParameterStoreClientProtocol,
+            boto3.session.Session().client(
+                "ssm",
+                region_name=self._region_name,
+            ),
+        )
+
+    async def get_secret_payload(self, secret_ref: str) -> ReferenceHostedSecretPayload:
+        """Resolve and validate one tenant secret payload.
+
+        Only a parameter that does not exist sends the read to the fallback
+        store. Any other failure raises, because the fallback can hold an older
+        refresh token that Follow Up Boss refuses.
+
+        Args:
+            secret_ref: The concrete secret reference from the credential row.
+
+        Returns:
+            The validated secret payload from Parameter Store, or from the
+            fallback store when the parameter does not exist.
+
+        Raises:
+            TenantSecretStoreUnavailableError: If the reference does not match
+                the configured prefix, Parameter Store fails for any reason
+                other than a missing parameter, or the parameter holds an
+                invalid payload.
+        """
+        normalized_secret_ref = _normalize_required_string(secret_ref, field_name="secret_ref")
+        if not _secret_ref_matches_prefix(normalized_secret_ref, self._secret_prefix):
+            raise TenantSecretStoreUnavailableError("Tenant secret store is unavailable.")
+
+        try:
+            raw_response = await asyncio.to_thread(
+                self._ssm_client.get_parameter,
+                Name=parameter_name_for_secret_ref(normalized_secret_ref),
+                WithDecryption=True,
+            )
+        except Exception as exc:
+            if aws_error_code(exc) != _PARAMETER_NOT_FOUND_ERROR_CODE:
+                raise TenantSecretStoreUnavailableError(
+                    "Tenant secret store is unavailable."
+                ) from exc
+        else:
+            return _secret_payload_from_parameter(raw_response)
+        return await self._fallback.get_secret_payload(secret_ref)
+
+
+def _oauth_secret_payload_json(payload: ReferenceHostedSecretPayload) -> str:
+    """Serialize one OAuth tenant secret payload into its stored JSON text.
+
+    Args:
+        payload: Validated secret payload.
+
+    Returns:
+        The JSON text of the fields that are set, with sorted keys.
+    """
+    payload_data: dict[str, object] = {}
+    if payload.api_key is not None:
+        payload_data["api_key"] = payload.api_key.get_secret_value()
+    if payload.access_token is not None:
+        payload_data["access_token"] = payload.access_token.get_secret_value()
+    if payload.refresh_token is not None:
+        payload_data["refresh_token"] = payload.refresh_token.get_secret_value()
+    if payload.access_token_expires_at is not None:
+        payload_data["access_token_expires_at"] = payload.access_token_expires_at
+    if payload.system_key is not None:
+        payload_data["system_key"] = payload.system_key.get_secret_value()
+    return json.dumps(payload_data, sort_keys=True)
+
+
 class AwsSecretsManagerHostedOAuthSecretWriter:
     """AWS Secrets Manager writer for OAuth-backed tenant secrets."""
 
@@ -955,18 +1188,7 @@ class AwsSecretsManagerHostedOAuthSecretWriter:
         normalized_secret_ref = _normalize_required_string(secret_ref, field_name="secret_ref")
         if not _secret_ref_matches_prefix(normalized_secret_ref, self._secret_prefix):
             raise TenantSecretStoreUnavailableError("Tenant secret store is unavailable.")
-        payload_data: dict[str, object] = {}
-        if payload.api_key is not None:
-            payload_data["api_key"] = payload.api_key.get_secret_value()
-        if payload.access_token is not None:
-            payload_data["access_token"] = payload.access_token.get_secret_value()
-        if payload.refresh_token is not None:
-            payload_data["refresh_token"] = payload.refresh_token.get_secret_value()
-        if payload.access_token_expires_at is not None:
-            payload_data["access_token_expires_at"] = payload.access_token_expires_at
-        if payload.system_key is not None:
-            payload_data["system_key"] = payload.system_key.get_secret_value()
-        payload_json = json.dumps(payload_data, sort_keys=True)
+        payload_json = _oauth_secret_payload_json(payload)
         try:
             await asyncio.to_thread(
                 self._secrets_client.put_secret_value,
@@ -986,6 +1208,113 @@ class AwsSecretsManagerHostedOAuthSecretWriter:
                 ) from exc
 
 
+class AwsParameterStoreHostedOAuthSecretWriter:
+    """AWS Parameter Store writer for OAuth-backed tenant secrets.
+
+    Each write also updates the tenant's existing Secrets Manager secret, so
+    that a switch back to Secrets Manager finds the newest tokens.
+    """
+
+    def __init__(
+        self,
+        *,
+        region_name: str,
+        secret_prefix: str,
+        ssm_client: ParameterStoreClientProtocol | None = None,
+        secrets_client: SecretsManagerWriterClientProtocol | None = None,
+    ) -> None:
+        """Initialize the OAuth secret writer.
+
+        Args:
+            region_name: AWS region used for tenant parameters and secrets.
+            secret_prefix: Logical namespace for tenant secret references.
+            ssm_client: Optional Systems Manager client used by tests.
+            secrets_client: Optional Secrets Manager client used by tests.
+        """
+        self._region_name = _normalize_required_string(region_name, field_name="region_name")
+        self._secret_prefix = _normalize_secret_prefix(secret_prefix)
+        self._ssm_client = ssm_client or cast(
+            ParameterStoreClientProtocol,
+            boto3.session.Session().client(
+                "ssm",
+                region_name=self._region_name,
+            ),
+        )
+        self._secrets_client = secrets_client or cast(
+            SecretsManagerWriterClientProtocol,
+            boto3.session.Session().client(
+                "secretsmanager",
+                region_name=self._region_name,
+            ),
+        )
+
+    def secret_ref_for_credential(self, credential_id: str) -> str:
+        """Return the managed secret reference for one credential id.
+
+        Args:
+            credential_id: Stable tenant credential id.
+
+        Returns:
+            Secrets Manager name below the configured prefix. The credential
+            row keeps this name, and the parameter name derives from it.
+        """
+        return self._secret_prefix + _normalize_required_string(
+            credential_id,
+            field_name="credential_id",
+        )
+
+    async def put_oauth_secret(
+        self,
+        *,
+        secret_ref: str,
+        payload: ReferenceHostedSecretPayload,
+    ) -> None:
+        """Write one OAuth tenant secret to its parameter.
+
+        The same text then also goes into the tenant's existing Secrets
+        Manager secret. A secret that is gone or marked for deletion is left
+        alone, and no new secret is created. Any other failure of that second
+        write logs one warning without names or tokens and is not raised.
+
+        Args:
+            secret_ref: Secrets Manager name or ARN from the credential row.
+            payload: Validated secret payload.
+
+        Raises:
+            TenantSecretStoreUnavailableError: If the reference does not match
+                the configured prefix or Parameter Store cannot persist the
+                payload.
+        """
+        normalized_secret_ref = _normalize_required_string(secret_ref, field_name="secret_ref")
+        if not _secret_ref_matches_prefix(normalized_secret_ref, self._secret_prefix):
+            raise TenantSecretStoreUnavailableError("Tenant secret store is unavailable.")
+        payload_json = _oauth_secret_payload_json(payload)
+        try:
+            await asyncio.to_thread(
+                self._ssm_client.put_parameter,
+                Name=parameter_name_for_secret_ref(normalized_secret_ref),
+                Value=payload_json,
+                Type="SecureString",
+                Overwrite=True,
+                Tier="Intelligent-Tiering",
+            )
+        except Exception as exc:
+            raise TenantSecretStoreUnavailableError("Tenant secret store is unavailable.") from exc
+        try:
+            await asyncio.to_thread(
+                self._secrets_client.put_secret_value,
+                SecretId=normalized_secret_ref,
+                SecretString=payload_json,
+            )
+        except Exception as exc:
+            error_code = aws_error_code(exc)
+            if error_code not in _ABSENT_SECRET_ERROR_CODES:
+                _LOGGER.warning(
+                    "Could not update the Secrets Manager copy of a tenant secret (error code %s).",
+                    error_code or type(exc).__name__,
+                )
+
+
 class FollowUpBossTenantOAuthRefresher:
     """Refresh near-expiry FUB OAuth tenant secrets during tenant resolution."""
 
@@ -993,7 +1322,7 @@ class FollowUpBossTenantOAuthRefresher:
         self,
         *,
         fub_client: FollowUpBossOAuthClient,
-        secret_writer: AwsSecretsManagerHostedOAuthSecretWriter,
+        secret_writer: HostedOAuthSecretWriter,
         time_provider: Callable[[], int] | None = None,
         refresh_buffer_seconds: int = 300,
     ) -> None:
@@ -1064,7 +1393,7 @@ class PostgresAwsHostedOAuthTenantProvisioner:
         database_url: SecretStr | str | None = None,
         *,
         pool: ReferenceHostedPostgresPool | None = None,
-        secret_writer: AwsSecretsManagerHostedOAuthSecretWriter,
+        secret_writer: HostedOAuthSecretWriter,
         system_name: str | None = None,
         system_key: SecretStr | None = None,
         time_provider: Callable[[], int] | None = None,
@@ -1074,7 +1403,7 @@ class PostgresAwsHostedOAuthTenantProvisioner:
         Args:
             database_url: PostgreSQL connection string when no pool is injected.
             pool: Optional shared PostgreSQL pool.
-            secret_writer: Secrets Manager writer for raw FUB OAuth tokens.
+            secret_writer: Secret writer for raw FUB OAuth tokens.
             system_name: Optional Follow Up Boss registered-system name.
             system_key: Optional Follow Up Boss registered-system key.
             time_provider: Optional Unix timestamp provider.
@@ -1809,6 +2138,11 @@ def create_reference_hosted_server(
 ) -> MCPServer:
     """Create the reference hosted `streamable-http` server.
 
+    The `tenant_secret_backend` setting picks where tenant secrets live:
+    `secrets-manager` keeps them in AWS Secrets Manager, and `parameter-store`
+    keeps them in AWS Systems Manager Parameter Store, with Secrets Manager as
+    the fallback for tenants whose parameter does not exist yet.
+
     Args:
         hosted_settings: Optional hosted deployment settings model. When omitted,
             environment variables are loaded through
@@ -1836,19 +2170,33 @@ def create_reference_hosted_server(
     )
 
     resolved_runtime_defaults = tenant_runtime_defaults or FollowUpBossTenantRuntimeDefaults()
-    secret_store = AwsSecretsManagerTenantSecretStore(
+    use_parameter_store = resolved_hosted_settings.tenant_secret_backend == "parameter-store"
+    secret_store: HostedTenantSecretStore = AwsSecretsManagerTenantSecretStore(
         region_name=resolved_hosted_settings.tenant_secret_region,
         secret_prefix=resolved_hosted_settings.tenant_secret_prefix,
     )
+    if use_parameter_store:
+        secret_store = AwsParameterStoreTenantSecretStore(
+            region_name=resolved_hosted_settings.tenant_secret_region,
+            secret_prefix=resolved_hosted_settings.tenant_secret_prefix,
+            fallback=secret_store,
+        )
     shared_postgres_pool = ReferenceHostedPostgresPool(resolved_hosted_settings.tenant_database_url)
     oauth_settings = resolved_hosted_settings.hosted_oauth_settings()
     oauth_application: HostedOAuthApplication | None = None
     oauth_refresher: FollowUpBossTenantOAuthRefresher | None = None
     if oauth_settings is not None:
-        oauth_secret_writer = AwsSecretsManagerHostedOAuthSecretWriter(
-            region_name=resolved_hosted_settings.tenant_secret_region,
-            secret_prefix=resolved_hosted_settings.tenant_secret_prefix,
-        )
+        oauth_secret_writer: HostedOAuthSecretWriter
+        if use_parameter_store:
+            oauth_secret_writer = AwsParameterStoreHostedOAuthSecretWriter(
+                region_name=resolved_hosted_settings.tenant_secret_region,
+                secret_prefix=resolved_hosted_settings.tenant_secret_prefix,
+            )
+        else:
+            oauth_secret_writer = AwsSecretsManagerHostedOAuthSecretWriter(
+                region_name=resolved_hosted_settings.tenant_secret_region,
+                secret_prefix=resolved_hosted_settings.tenant_secret_prefix,
+            )
         oauth_fub_client = FollowUpBossOAuthClient(oauth_settings)
         oauth_refresher = FollowUpBossTenantOAuthRefresher(
             fub_client=oauth_fub_client,
