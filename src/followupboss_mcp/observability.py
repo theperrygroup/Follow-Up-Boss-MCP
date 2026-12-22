@@ -13,6 +13,7 @@ from followupboss_mcp.logging import redact_value
 _REDACTED = "***redacted***"
 _SENTRY_INITIALIZED = False
 _TOOL_ERROR_NAME_RE = re.compile(r"\AError executing tool (?P<tool>[A-Za-z0-9_]+):")
+_RATE_LIMIT_RETRY_SUFFIX_RE = re.compile(r" Retry after \d+ seconds\.\Z")
 _MCP_REQUEST_ARGUMENT_PREFIX = "mcp.request.argument."
 _SENTRY_REDACTED_KEYS = {
     "address",
@@ -363,6 +364,63 @@ def _is_expected_typed_client_chain(
     return True
 
 
+def _is_rate_limit_tool_message(message: str, *, root_message: str) -> bool:
+    """Return whether a ToolError message is one exhausted rate-limit outcome.
+
+    Args:
+        message: The ToolError message, with or without FastMCP's wrapper.
+        root_message: The Follow Up Boss rate-limit message wrappers must preserve.
+
+    Returns:
+        ``True`` when the message is exactly the root rate-limit message, the
+        root message plus the adapter's ``Retry after N seconds.`` guidance, or
+        FastMCP's ``Error executing tool ...:`` wrapper around either form.
+    """
+    inner_message = message
+    wrapper_match = _TOOL_ERROR_NAME_RE.match(message)
+    if wrapper_match is not None:
+        inner_message = message[wrapper_match.end() :]
+        if inner_message.startswith(" "):
+            inner_message = inner_message[1:]
+    if inner_message == root_message:
+        return True
+    if not inner_message.startswith(root_message):
+        return False
+    return _RATE_LIMIT_RETRY_SUFFIX_RE.fullmatch(inner_message[len(root_message) :]) is not None
+
+
+def _is_expected_rate_limit_chain(values: list[SentryExceptionValue]) -> bool:
+    """Return whether a handled rate-limit chain has only known wrappers.
+
+    Args:
+        values: The Sentry exception values from one captured chain.
+
+    Returns:
+        ``True`` only for a fully handled chain of one
+        ``FollowUpBossRateLimitError`` plus ToolError wrappers that preserve
+        its message and optional retry guidance, so unexpected failures in the
+        same chain stay visible.
+    """
+    if not all(_exception_mechanism_handled(value) is True for value in values):
+        return False
+    if any(
+        _exception_type(value) not in {"FollowUpBossRateLimitError", "ToolError"}
+        for value in values
+    ):
+        return False
+    roots = [value for value in values if _exception_type(value) == "FollowUpBossRateLimitError"]
+    if len(roots) != 1:
+        return False
+    root_message = _exception_message(roots[0])
+    if not root_message:
+        return False
+    return all(
+        _exception_type(value) != "ToolError"
+        or _is_rate_limit_tool_message(_exception_message(value), root_message=root_message)
+        for value in values
+    )
+
+
 def _tag_sentry_event(event: SentryEvent, key: str, value: str) -> None:
     """Attach one tag to a Sentry event without dropping existing tags."""
     raw_tags = event.get("tags")
@@ -414,6 +472,8 @@ def _classify_expected_mcp_error(values: list[SentryExceptionValue]) -> tuple[bo
             ),
             "followupboss_not_found",
         )
+    if "FollowUpBossRateLimitError" in types:
+        return _is_expected_rate_limit_chain(values), "followupboss_rate_limit"
     if "Smart list named" in messages and "was not found" in messages:
         tool_name = _tool_error_name(values)
         runtime_errors = [value for value in values if _exception_type(value) == "RuntimeError"]

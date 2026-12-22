@@ -794,6 +794,123 @@ def test_before_send_keeps_mixed_typed_client_error_chain() -> None:
     assert tags["mcp_error_kind"] == "followupboss_not_found"
 
 
+_RATE_LIMIT_MESSAGE = "You have reached the rate limit for number of requests."
+
+
+@pytest.mark.parametrize(
+    "tool_message",
+    [
+        _RATE_LIMIT_MESSAGE,
+        f"{_RATE_LIMIT_MESSAGE} Retry after 3 seconds.",
+        f"Error executing tool followupboss_list_person_activity: {_RATE_LIMIT_MESSAGE}",
+        (
+            "Error executing tool followupboss_list_person_activity: "
+            f"{_RATE_LIMIT_MESSAGE} Retry after 3 seconds."
+        ),
+        f"Error executing tool followupboss_list_person_activity:{_RATE_LIMIT_MESSAGE}",
+    ],
+)
+def test_before_send_drops_expected_rate_limit_chain(tool_message: str) -> None:
+    """A proven exhausted rate-limit outcome should not send a Sentry event."""
+    event: dict[str, object] = {
+        "exception": {
+            "values": [
+                {
+                    "type": "FollowUpBossRateLimitError",
+                    "value": _RATE_LIMIT_MESSAGE,
+                    "mechanism": {"handled": True},
+                },
+                {
+                    "type": "ToolError",
+                    "value": tool_message,
+                    "mechanism": {"handled": True},
+                },
+            ]
+        },
+    }
+
+    assert before_send(event, {"exc_info": object()}) is None
+
+
+@pytest.mark.parametrize(
+    "tool_message",
+    [
+        "Tool failed without a parseable wrapper",
+        f"{_RATE_LIMIT_MESSAGE} Retry later.",
+        f"{_RATE_LIMIT_MESSAGE} Retry after 3 seconds. Also bad sort",
+    ],
+)
+def test_before_send_keeps_unproven_rate_limit_chain(tool_message: str) -> None:
+    """Rate-limit filtering should fail closed when the wrapper is unproven."""
+    event: dict[str, object] = {
+        "exception": {
+            "values": [
+                {
+                    "type": "FollowUpBossRateLimitError",
+                    "value": _RATE_LIMIT_MESSAGE,
+                    "mechanism": {"handled": True},
+                },
+                {
+                    "type": "ToolError",
+                    "value": tool_message,
+                    "mechanism": {"handled": True},
+                },
+            ]
+        },
+    }
+
+    tags = _event_tags(before_send(event, {"exc_info": object()}))
+
+    assert tags["mcp_error_expected"] == "false"
+    assert tags["mcp_error_kind"] == "followupboss_rate_limit"
+
+
+def test_expected_rate_limit_chain_rejects_invalid_wrapper_shapes() -> None:
+    """Rate-limit filtering should fail closed when the wrapper chain is malformed."""
+    root = {
+        "type": "FollowUpBossRateLimitError",
+        "value": _RATE_LIMIT_MESSAGE,
+        "mechanism": {"handled": True},
+    }
+    tool_error = {
+        "type": "ToolError",
+        "value": f"{_RATE_LIMIT_MESSAGE} Retry after 3 seconds.",
+        "mechanism": {"handled": True},
+    }
+    assert (
+        observability._is_expected_rate_limit_chain(  # pyright: ignore[reportPrivateUsage]
+            [{**root, "mechanism": {"handled": False}}, tool_error]
+        )
+        is False
+    )
+    assert (
+        observability._is_expected_rate_limit_chain(  # pyright: ignore[reportPrivateUsage]
+            [
+                root,
+                {
+                    "type": "RuntimeError",
+                    "value": "Unexpected repo-owned failure",
+                    "mechanism": {"handled": True},
+                },
+                tool_error,
+            ]
+        )
+        is False
+    )
+    assert (
+        observability._is_expected_rate_limit_chain(  # pyright: ignore[reportPrivateUsage]
+            [root, dict(root), tool_error]
+        )
+        is False
+    )
+    assert (
+        observability._is_expected_rate_limit_chain(  # pyright: ignore[reportPrivateUsage]
+            [{**root, "value": ""}, {**tool_error, "value": " Retry after 3 seconds."}]
+        )
+        is False
+    )
+
+
 @pytest.mark.parametrize(
     ("message", "expected_kind"),
     [

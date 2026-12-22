@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from followupboss_mcp.config import FollowUpBossSettings
-from followupboss_mcp.errors import FollowUpBossValidationError
+from followupboss_mcp.errors import FollowUpBossRateLimitError, FollowUpBossValidationError
 from followupboss_mcp.http_client import FollowUpBossAsyncClient
 from followupboss_mcp.mcp_server import create_server
 from followupboss_mcp.models.custom_fields import CustomFieldListRequest
@@ -64,6 +64,11 @@ _DEEP_PAGINATION_OFFSET_TEXT = (
     "paging this deep. Narrow the request with filters (for example a person or phone "
     "number, or a date range where the tool has one) instead of paging deeper."
 )
+_RATE_LIMIT_MESSAGE = (
+    "You have reached the rate limit for number of requests given the current "
+    "window. Please see https://docs.followupboss.com/reference#rate-limiting "
+    "for more details."
+)
 _TASK_TOOLS = (
     "followupboss_list_tasks",
     "followupboss_list_my_overdue_tasks",
@@ -115,6 +120,29 @@ def _rejecting_upstream(requests: list[httpx.Request], error_message: str) -> Up
         if request.url.path.endswith("/identity"):
             return httpx.Response(200, json={"id": 1})
         return httpx.Response(400, json={"errorMessage": error_message})
+
+    return upstream
+
+
+def _rate_limiting_upstream(
+    requests: list[httpx.Request],
+    *,
+    retry_after: str | None,
+) -> Upstream:
+    """Return a fake upstream that answers every request with HTTP 429.
+
+    Args:
+        requests: List that records every upstream request.
+        retry_after: The ``Retry-After`` header value, or `None` to omit it.
+
+    Returns:
+        The fake upstream handler.
+    """
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        headers = {"Retry-After": retry_after} if retry_after is not None else {}
+        return httpx.Response(429, headers=headers, json={"errorMessage": _RATE_LIMIT_MESSAGE})
 
     return upstream
 
@@ -283,6 +311,36 @@ async def test_get_me_invalid_refresh_token_returns_reconnect_guidance(
     assert len(requests) == 1
     assert requests[0].method == "GET"
     assert requests[0].url.path.endswith("/me")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("retry_after", "expected_suffix"),
+    [("7", " Retry after 7 seconds."), (None, "")],
+)
+async def test_list_person_activity_rate_limit_returns_retry_guidance(
+    retry_after: str | None,
+    expected_suffix: str,
+) -> None:
+    """An exhausted FUB rate limit tells callers when to retry, not an opaque crash."""
+    requests: list[httpx.Request] = []
+
+    with pytest.raises(ToolError) as exc_info:
+        await _call_tool(
+            "followupboss_list_person_activity",
+            {"person_id": 123},
+            _rate_limiting_upstream(requests, retry_after=retry_after),
+        )
+
+    assert not isinstance(exc_info.value, UnexpectedToolError)
+    message = str(exc_info.value)
+    assert f"{_RATE_LIMIT_MESSAGE}{expected_suffix}" in message
+    if retry_after is None:
+        assert "Retry after" not in message
+    assert any(isinstance(exc, FollowUpBossRateLimitError) for exc in _cause_chain(exc_info.value))
+    assert len(requests) == 1
+    assert requests[0].method == "GET"
+    assert requests[0].url.path.endswith("/people/123")
 
 
 @pytest.mark.asyncio
