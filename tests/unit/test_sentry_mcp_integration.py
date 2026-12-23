@@ -13,7 +13,7 @@ from sentry_sdk.transport import Transport
 
 from followupboss_mcp import observability
 from followupboss_mcp.config import FollowUpBossSettings, SentrySettings
-from followupboss_mcp.errors import FollowUpBossValidationError
+from followupboss_mcp.errors import FollowUpBossRateLimitError, FollowUpBossValidationError
 from followupboss_mcp.mcp_server import create_server
 from followupboss_mcp.observability import configure_sentry
 from mcp.client._memory import InMemoryTransport as MCPInMemoryTransport
@@ -94,6 +94,12 @@ class OfflineExpectedErrorClient:
             )
         if path == "/users/1":
             raise FollowUpBossValidationError("Invalid refresh token", status_code=400)
+        if path == "/people/555":
+            raise FollowUpBossRateLimitError(
+                "You have reached the rate limit for number of requests.",
+                status_code=429,
+                retry_after_seconds=7.0,
+            )
         raise AssertionError(f"Unexpected Follow Up Boss request: {method} {path}")
 
 
@@ -293,6 +299,12 @@ def test_sentry_error_envelope_preserves_breadcrumb_data_object(
             {"user_id": 1},
             "Reconnect the integration to repeat Follow Up Boss authorization",
             [("GET", "/users/1")],
+        ),
+        (
+            "followupboss_list_person_activity",
+            {"person_id": 555},
+            "Retry after 7 seconds",
+            [("GET", "/people/555")],
         ),
     ],
 )

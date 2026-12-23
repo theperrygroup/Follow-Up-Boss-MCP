@@ -3557,8 +3557,9 @@ async def test_tool_adapter_success_and_failure_paths() -> None:
         webhooks=services.webhooks,
     )
     adapter = FollowUpBossToolAdapter(failing)
-    with pytest.raises(RuntimeError, match="Retry after 9 seconds"):
+    with pytest.raises(ToolError, match="Retry after 9 seconds") as rate_limit_info:
         await adapter.get_identity()
+    assert not isinstance(rate_limit_info.value, UnexpectedToolError)
     with pytest.raises(RuntimeError, match="bad me"):
         await adapter.get_me()
     with pytest.raises(RuntimeError, match="bad people"):

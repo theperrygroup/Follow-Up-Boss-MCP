@@ -3671,22 +3671,27 @@ def _raise_followupboss_mcp_error(exc: FollowUpBossError) -> NoReturn:
     """Raise the MCP-safe wrapper appropriate for a Follow Up Boss failure.
 
     FastMCP SDK v2 treats non-``ToolError`` exceptions as unexpected crashes and
-    hides their messages from MCP clients. Typed not-found and forbidden responses
-    are anticipated client outcomes, so they surface as ``ToolError``. Seven known
+    hides their messages from MCP clients. Typed not-found, forbidden, and
+    exhausted rate-limit responses are anticipated client outcomes, so they
+    surface as ``ToolError``. Seven known
     caller-fixable HTTP 400 messages (deep offset paging, two wordings; an unknown
     ``smartListId``; an unknown ``assignedLenderName``; deleting a closed
     pipeline stage; a stage that is not a Zillow sync stage for a person who
     syncs with Zillow; and a stored credential Follow Up Boss rejects as an
     invalid refresh token) also surface as ``ToolError`` with guidance, including
-    when Follow Up Boss ends the message with one link to its docs. Other failures
-    remain unexpected so authentication, validation, rate-limit, transport, and
-    server errors keep their error-level observability.
+    when Follow Up Boss ends the message with one link to its docs. An exhausted
+    rate limit also surfaces as ``ToolError``: the HTTP client has already
+    retried within the provider's ``Retry-After`` window, and the message tells
+    the caller how long to wait before trying again. Other failures remain
+    unexpected so authentication, validation, transport, and server errors keep
+    their error-level observability.
 
     Args:
         exc: The Follow Up Boss error to translate.
 
     Raises:
         ToolError: Raised for anticipated not-found and forbidden responses, for
+            an exhausted rate limit with its retry guidance, for
             the known caller-fixable validation messages with or without one
             trailing Follow Up Boss docs link, and for a write the HTTP
             client does not resend because Follow Up Boss may already have saved
@@ -3695,7 +3700,9 @@ def _raise_followupboss_mcp_error(exc: FollowUpBossError) -> NoReturn:
             is still captured in Sentry.
         RuntimeError: Raised for failures that still require operational triage.
     """
-    if isinstance(exc, FollowUpBossForbiddenError | FollowUpBossNotFoundError):
+    if isinstance(
+        exc, FollowUpBossForbiddenError | FollowUpBossNotFoundError | FollowUpBossRateLimitError
+    ):
         raise ToolError(_mcp_safe_error(exc)) from exc
     if isinstance(exc, FollowUpBossValidationError):
         guidance = _known_validation_guidance(exc)
