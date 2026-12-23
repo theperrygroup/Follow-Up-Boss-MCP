@@ -23,7 +23,7 @@ The reference onboarding flow uses three backing records:
 | Backing record | Purpose | Runtime projection |
 | --- | --- | --- |
 | `tenants` row | Stable tenant identity and active credential binding | `TenantRecord` |
-| `tenant_credentials` row plus AWS Secrets Manager payload | Follow Up Boss auth mode plus secret reference | `TenantCredentialRecord` |
+| `tenant_credentials` row plus AWS Secrets Manager payload (or Parameter Store parameter with `parameter-store`) | Follow Up Boss auth mode plus secret reference | `TenantCredentialRecord` |
 | `hosted_access_tokens` row | Resource-bound bearer-token metadata and revocation state | `HostedVerifiedIdentity` |
 | `hosted_oauth_refresh_tokens` row | Resource-bound refresh metadata and rotation state | `HostedOAuthRefreshToken` |
 
@@ -72,7 +72,14 @@ Reference fields:
 - `revoked_at`
 
 The raw Follow Up Boss API key, OAuth access token, and optional `system_key` should live only in
-AWS Secrets Manager. The database should store only the secret reference plus non-secret metadata.
+the tenant secret store: AWS Secrets Manager by default, or, with
+`FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`, the AWS Systems Manager Parameter Store
+SecureString parameter named `/` plus the secret name in `secret_ref`. The database should store
+only the secret reference plus non-secret metadata, and the `secret_ref` value is the same in both
+modes. With `parameter-store` the server reads a credential's Secrets Manager secret only while its
+parameter does not exist, and each OAuth token write goes to the parameter and also to the old
+secret when one exists; see
+[Moving Tenant Credentials To Parameter Store](hosted-deployment-guide.md#moving-tenant-credentials-to-parameter-store).
 
 ## Required Operator Inputs
 
@@ -146,6 +153,12 @@ Reference AWS Secrets Manager payload:
 }
 ```
 
+With `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`, store the same JSON text as a
+SecureString parameter named from `secret_ref`, here
+`/followupboss/prod/tenants/tenant-acme-prod/cred-2026-03-acme-primary`, and keep `secret_ref` as
+shown. A credential stored only as a parameter has no Secrets Manager secret, so after a switch
+back to `secrets-manager` it must be stored again as a secret.
+
 Rules:
 
 - store only the secret reference in PostgreSQL, never the raw Follow Up Boss secret
@@ -154,6 +167,8 @@ Rules:
 - grant secret-read access only to the app role and tightly scoped operator workflows
 - if the tenant needs registered-system-dependent endpoints, persist the issued `X-System-Key` in
   the secret payload and persist the corresponding `system_name` in the credential metadata row
+- name the secret with letters, digits, `_`, `.`, `-`, and `/` only, and do not end the name in a
+  hyphen plus six letters or digits, so that the name also works for a Parameter Store parameter
 
 ### 3. Validate The Follow Up Boss Credential Before Activation
 
@@ -163,7 +178,8 @@ The validation path should assemble the same runtime shape the hosted server wil
 
 1. resolve the tenant row
 2. resolve the credential metadata row
-3. fetch the raw secret payload from AWS Secrets Manager
+3. fetch the raw secret payload from the tenant secret store: AWS Secrets Manager, or the Parameter
+   Store parameter with `parameter-store`
 4. build `TenantCredentialRecord`
 5. project the credential into `FollowUpBossTenantSettings`
 6. make one low-risk Follow Up Boss call
@@ -301,7 +317,10 @@ The preferred rotation path is an in-place secret update that keeps `credential_
 Sequence:
 
 1. create the replacement Follow Up Boss API key or OAuth access token
-2. update the AWS Secrets Manager payload referenced by the existing `credential_id`
+2. update the AWS Secrets Manager payload referenced by the existing `credential_id`; with
+   `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`, update the parameter named from its
+   `secret_ref` when that parameter exists, and also the old secret when it still exists, because
+   the server reads the old secret only while the parameter does not exist
 3. re-run the low-risk validation check, preferably `followupboss_get_identity`
 4. revoke the old Follow Up Boss credential only after the hosted validation succeeds
 
@@ -383,7 +402,8 @@ Operator-side onboarding records should also capture:
 Use this checklist for each new hosted tenant:
 
 - create tenant row with `status=disabled`
-- create credential row plus AWS Secrets Manager payload
+- create credential row plus AWS Secrets Manager payload, or the Parameter Store parameter with
+  `parameter-store`
 - validate the Follow Up Boss credential with `followupboss_get_identity`
 - flip the tenant to `status=active`
 - mint one hosted bearer token bound to the active `credential_id`
