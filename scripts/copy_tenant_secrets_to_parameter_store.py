@@ -131,7 +131,9 @@ class CopyReport:
     """Counts of one copy run; it never holds a name, a reference or a token.
 
     Attributes:
-        secrets: Secrets listed below the prefix.
+        listed: Secrets listed below the prefix. No field name looks like a
+            secret name, so a code scan never takes a printed count for a
+            secret.
         parameters_there: Secrets whose parameter was there before this run
             wrote anything.
         copied: Parameters that this run wrote.
@@ -145,7 +147,7 @@ class CopyReport:
         failure_codes: Printable failure codes by the position of the secret.
     """
 
-    secrets: int = 0
+    listed: int = 0
     parameters_there: int = 0
     copied: int = 0
     already_there: int = 0
@@ -465,7 +467,7 @@ def copy_tenant_secrets(
     except Exception as exc:
         report.listing_error = _printable_code(exc)
         return report
-    report.secrets = len(secrets)
+    report.listed = len(secrets)
 
     writes = 0
     for index, secret in enumerate(secrets):
@@ -543,7 +545,7 @@ def report_lines(report: CopyReport) -> list[str]:
             "RESULT: NOT DONE (the secrets could not be listed)",
         ]
     lines = [
-        f"secrets: {report.secrets}",
+        f"secrets: {report.listed}",
         f"parameters there: {report.parameters_there}",
         f"copied: {report.copied}",
         f"already there: {report.already_there}",

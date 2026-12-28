@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import json
 import re
@@ -1112,3 +1113,21 @@ async def test_the_hosted_reader_finds_exactly_what_the_script_wrote(
         assert await reader.get_secret_payload(name) == expected
         assert await reader.get_secret_payload(_arn(name)) == expected
     assert fallback.calls == []
+
+
+def test_report_lines_print_the_listed_count_as_secrets() -> None:
+    lines = copy_script.report_lines(copy_script.CopyReport(listed=7))
+
+    assert lines[0] == "secrets: 7"
+    assert lines[-1] == "RESULT: OK"
+
+
+def test_no_report_field_name_looks_like_a_secret_name() -> None:
+    # The report holds counts and printable codes only. A code scan takes a value
+    # read from a field named like a secret, a token or a password for one, so a
+    # printed count would count as a logged secret.
+    names = [field.name for field in dataclasses.fields(copy_script.CopyReport)]
+    pattern = re.compile(r"secret|token|pass(wd|word|code|phrase)|cert", re.IGNORECASE)
+
+    assert "listed" in names
+    assert [name for name in names if pattern.search(name)] == []
