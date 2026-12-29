@@ -93,7 +93,7 @@ for the available tools and common workflows.
 | --- | --- | --- |
 | Connect an AI assistant to Follow Up Boss | **Hosted MCP** | The URL above and a Follow Up Boss login |
 | Develop or test the Python package | **Local development** | Git, Python 3.12+, `uv`, and test credentials |
-| Operate your own shared deployment | **Self-hosting** | HTTPS infrastructure, PostgreSQL, Redis, AWS Secrets Manager, and a Follow Up Boss OAuth app |
+| Operate your own shared deployment | **Self-hosting** | HTTPS infrastructure, PostgreSQL, Redis, AWS Secrets Manager (and optionally AWS Systems Manager Parameter Store), and a Follow Up Boss OAuth app |
 
 Most users only need the hosted path, troubleshooting, and FAQ. Local development and self-hosting
 are for developers and operators.
@@ -221,6 +221,13 @@ Then run:
 ```bash
 uv run followupboss-mcp-hosted --host 0.0.0.0 --port 8000 --path /mcp
 ```
+
+Tenant Follow Up Boss tokens stay in AWS Secrets Manager by default. Set
+`FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store` to keep them in AWS Systems Manager Parameter
+Store instead, with each credential's Secrets Manager secret as the fallback while its parameter
+does not exist yet. Follow
+[Moving tenant credentials to Parameter Store](https://github.com/theperrygroup/Follow-Up-Boss-MCP/blob/main/docs/hosted-deployment-guide.md#moving-tenant-credentials-to-parameter-store)
+for the order of the move, the one-time copy script, and the way back.
 
 Local transports are single-tenant developer paths, not shared production servers.
 

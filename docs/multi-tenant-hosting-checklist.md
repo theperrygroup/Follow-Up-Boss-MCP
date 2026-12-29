@@ -75,7 +75,11 @@ until there is performance data that justifies the extra lifecycle complexity.
 - [x] Decide where tenant secrets live in production.
 Decision: the reference deployment keeps tenant metadata and hosted bearer-token metadata in
 Postgres while storing Follow Up Boss secret payloads in AWS Secrets Manager referenced by
-`secret_ref`.
+`secret_ref`. With `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store` (the default is
+`secrets-manager`), the payloads live in AWS Systems Manager Parameter Store SecureString
+parameters named from the same unchanged `secret_ref`, and a credential's Secrets Manager secret
+is read only while its parameter does not exist; see
+[Moving Tenant Credentials To Parameter Store](hosted-deployment-guide.md#moving-tenant-credentials-to-parameter-store).
 - [x] Decide what local development fallback is acceptable for secret storage.
 Decision: local `stdio` and local single-tenant `streamable-http` stay environment-backed,
 while hosted-style local testing may use `DevelopmentTenantStore` and
@@ -391,7 +395,10 @@ defaults to the simpler API-key path unless a tenant specifically requires OAuth
 - [x] Which secret-store and database backend should be treated as the production reference
 implementation?
 Decision: Postgres backs tenant and opaque-token metadata, AWS Secrets Manager holds Follow
-Up Boss secrets, and Redis backs shared hosted endpoint rate limits.
+Up Boss secrets, and Redis backs shared hosted endpoint rate limits. AWS Systems Manager
+Parameter Store is the optional secret store, chosen with
+`FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`; Secrets Manager stays the default and the
+fallback for credentials whose parameter does not exist yet.
 - [x] Do resources and prompts require the same inbound auth guarantees as tools, or can any stay
 unauthenticated?
 Decision: hosted mode keeps no intentionally public resources or prompts; all registered MCP
@@ -497,3 +504,16 @@ hosted deployment guide with the concrete wrapper and reference schema, and reva
 `uv run ruff check src/followupboss_mcp/hosted_reference.py src/followupboss_mcp/hosted_auth.py src/followupboss_mcp/hosted_rate_limits.py src/followupboss_mcp/mcp_server.py src/followupboss_mcp/__init__.py tests/unit/test_hosted_reference.py tests/unit/test_hosted_auth.py tests/unit/test_hosted_rate_limits.py tests/unit/test_mcp_server.py tests/unit/test_auth_config_logging.py`,
 `uv run mypy src tests/unit/test_hosted_reference.py tests/unit/test_hosted_auth.py tests/unit/test_hosted_rate_limits.py tests/unit/test_mcp_server.py tests/unit/test_auth_config_logging.py`,
 and `uv run pytest tests/unit/test_hosted_reference.py tests/unit/test_hosted_auth.py tests/unit/test_hosted_rate_limits.py tests/unit/test_mcp_server.py tests/unit/test_auth_config_logging.py`.
+- Added `AwsParameterStoreTenantSecretStore`, `AwsParameterStoreHostedOAuthSecretWriter`,
+`parameter_name_for_secret_ref`, and the `FOLLOWUPBOSS_TENANT_SECRET_BACKEND` setting
+(`secrets-manager` by default, or `parameter-store`) so the hosted server can keep each tenant's
+secret payload in an AWS Systems Manager Parameter Store SecureString parameter named from the
+unchanged `secret_ref`. The reader falls back to the Secrets Manager store only when the parameter
+does not exist and fails closed on every other Parameter Store error, and the writer also keeps an
+existing Secrets Manager secret current without ever creating one. Added
+`scripts/copy_tenant_secrets_to_parameter_store.py` for the one-time copy after the switch, the
+optional `TENANT_SECRET_BACKEND` production workflow variable, the `__TENANT_SECRET_BACKEND__` and
+`__TENANT_PARAMETER_PREFIX_ARN__` deploy placeholders, and the move and way-back steps in
+[Moving Tenant Credentials To Parameter Store](hosted-deployment-guide.md#moving-tenant-credentials-to-parameter-store),
+and validated with
+`uv run pytest tests/unit/test_hosted_reference.py tests/unit/test_hosted_parameter_store.py tests/unit/test_copy_tenant_secrets_script.py tests/unit/test_parameter_store_deploy_files.py tests/unit/test_deployment_convergence_workflow.py tests/unit/test_auth_config_logging.py`.

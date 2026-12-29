@@ -101,6 +101,7 @@ jobs:
       SENTRY_TRACES_SAMPLE_RATE: ${{ vars.SENTRY_TRACES_SAMPLE_RATE }}
       TENANT_SECRET_PREFIX: ${{ vars.TENANT_SECRET_PREFIX }}
       TENANT_SECRET_REGION: ${{ vars.TENANT_SECRET_REGION }}
+      TENANT_SECRET_BACKEND: ${{ vars.TENANT_SECRET_BACKEND || 'secrets-manager' }}
       AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
       FUB_OAUTH_CLIENT_SECRET_ARN: ${{ secrets.FUB_OAUTH_CLIENT_SECRET_ARN }}
       FUB_OAUTH_SYSTEM_KEY_SECRET_ARN: ${{ secrets.FUB_OAUTH_SYSTEM_KEY_SECRET_ARN }}
@@ -214,6 +215,13 @@ jobs:
               fi
             done
           fi
+          case "${TENANT_SECRET_BACKEND:-}" in
+            secrets-manager|parameter-store) ;;
+            *)
+              printf "TENANT_SECRET_BACKEND must be secrets-manager or parameter-store.\n" >&2
+              exit 1
+              ;;
+          esac
 
       - name: Set up uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
@@ -1592,6 +1600,7 @@ jobs:
       SENTRY_TRACES_SAMPLE_RATE: ${{ vars.SENTRY_TRACES_SAMPLE_RATE }}
       TENANT_SECRET_PREFIX: ${{ vars.TENANT_SECRET_PREFIX }}
       TENANT_SECRET_REGION: ${{ vars.TENANT_SECRET_REGION }}
+      TENANT_SECRET_BACKEND: ${{ vars.TENANT_SECRET_BACKEND || 'secrets-manager' }}
       AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
       FUB_OAUTH_CLIENT_SECRET_ARN: ${{ secrets.FUB_OAUTH_CLIENT_SECRET_ARN }}
       FUB_OAUTH_SYSTEM_KEY_SECRET_ARN: ${{ secrets.FUB_OAUTH_SYSTEM_KEY_SECRET_ARN }}
@@ -1747,6 +1756,9 @@ jobs:
           oauth_enabled = (os.environ.get("FUB_OAUTH_ENABLED") or "false").strip().lower()
           if oauth_enabled not in {"true", "false"}:
               raise SystemExit("FUB_OAUTH_ENABLED must be true or false when set.")
+          tenant_secret_backend = os.environ.get("TENANT_SECRET_BACKEND") or "secrets-manager"
+          if tenant_secret_backend not in {"secrets-manager", "parameter-store"}:
+              raise SystemExit("TENANT_SECRET_BACKEND must be secrets-manager or parameter-store.")
 
           replacements = {
               "__AWS_REGION__": os.environ["AWS_REGION"],
@@ -1767,6 +1779,7 @@ jobs:
               "__TENANT_DATABASE_URL_SECRET_ARN__": os.environ[
                   "PINNED_TENANT_DATABASE_URL_SECRET_ARN"
               ],
+              "__TENANT_SECRET_BACKEND__": tenant_secret_backend,
               "__TENANT_SECRET_PREFIX__": os.environ["TENANT_SECRET_PREFIX"],
               "__TENANT_SECRET_REGION__": os.environ["TENANT_SECRET_REGION"],
           }

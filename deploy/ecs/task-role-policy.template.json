@@ -33,6 +33,15 @@
         "secretsmanager:PutSecretValue"
       ],
       "Resource": "__TENANT_SECRET_PREFIX_ARN__*"
+    },
+    {
+      "Sid": "ReadWriteTenantCredentialParameters",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:PutParameter"
+      ],
+      "Resource": "__TENANT_PARAMETER_PREFIX_ARN__*"
     }
   ]
 }

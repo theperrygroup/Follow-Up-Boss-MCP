@@ -129,6 +129,10 @@
         {
           "name": "FOLLOWUPBOSS_TENANT_SECRET_REGION",
           "value": "__TENANT_SECRET_REGION__"
+        },
+        {
+          "name": "FOLLOWUPBOSS_TENANT_SECRET_BACKEND",
+          "value": "__TENANT_SECRET_BACKEND__"
         }
       ],
       "secrets": [

@@ -62,6 +62,12 @@ Boss credential, or both may be compromised.
 3. Rotate the tenant Follow Up Boss credential.
    - Create a replacement Follow Up Boss API key or OAuth token.
    - Update the stored secret for the affected `TenantCredentialRecord`.
+   - With `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`, the server reads the Parameter Store
+     SecureString parameter named from the credential's `secret_ref` (`/` plus the secret name),
+     and reads the old Secrets Manager secret only when that parameter does not exist. Update the
+     parameter when it exists, and also the old secret when it still exists, so that a switch back
+     to `secrets-manager` cannot bring back the replaced credential. Updating only the old secret
+     changes nothing that the server reads while the parameter exists.
    - Keep the stable `credential_id` unchanged during the first cutover unless forced token
      reissuance is part of the response.
    - If webhook trust was also affected, rotate `system_key` and revalidate webhook signatures
@@ -90,6 +96,9 @@ Up Boss credential needs rotation.
 
 1. Create a replacement Follow Up Boss API key or OAuth token.
 2. Update the stored secret in place for the current tenant credential record or secret reference.
+   With `FOLLOWUPBOSS_TENANT_SECRET_BACKEND=parameter-store`, update the parameter named from the
+   secret reference, and also the old Secrets Manager secret when it still exists, as step 3 of the
+   emergency steps above describes.
 3. Do not change `credential_id` unless coordinated hosted token reissuance is part of the plan.
 4. Verify the new secret through the hosted MCP endpoint with `followupboss_get_identity`.
 5. Confirm `hosted_auth_succeeded`, `tenant_resolution_succeeded`, and `upstream_credential_usage`
